@@ -1,0 +1,4 @@
+# By default Cookiecutter keeps both in the home directory, which a UID set
+# with --user usually does not have.
+cookiecutters_dir: $XDG_CACHE_HOME/cookiecutters
+replay_dir: $XDG_CACHE_HOME/cookiecutter_replay
