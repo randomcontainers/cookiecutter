@@ -1,0 +1,207 @@
+name: cookiecutter
+title: Cookiecutter
+summary: Generates projects from templates in Git repositories, zip files or local directories, asking for the values to fill in.
+homepage: https://github.com/cookiecutter/cookiecutter
+# Cookiecutter, the Python packages installed with it, pip and the packages it
+# vendors. text-unidecode is offered under the GPL or the Artistic License and
+# used here under the latter, whose text is in its wheel. Pygments has one
+# lexer under Apache-2.0, and urllib3 one file under PSF-2.0. libyaml is
+# linked statically into PyYAML, see licenses/.
+license: BSD-3-Clause AND MIT AND Apache-2.0 AND BSD-2-Clause AND MPL-2.0 AND ISC AND PSF-2.0 AND Artistic-1.0-Perl
+upstream:
+  source: pypi
+  project: cookiecutter
+  tag-pattern: '^(\d+\.\d+\.\d+)$'
+  version-template: '{1}'
+  versioning: semver
+  version: 2.7.1
+  cooldown: 24h
+  publisher: cookiecutter/cookiecutter
+image:
+  entrypoint: [cookiecutter]
+  cmd: [--help]
+  env:
+    PYTHONUNBUFFERED: "1"
+    COOKIECUTTER_CONFIG: /usr/local/etc/cookiecutterrc
+    GIT_CONFIG_SYSTEM: /usr/local/etc/gitconfig
+test:
+  - |
+    cookiecutter --version > version.txt
+    case "$(cat version.txt)" in
+      "Cookiecutter $VERSION from /usr/local/lib/cookiecutter/lib/python3."*) ;;
+      *) echo "expected 'Cookiecutter $VERSION from /usr/local/lib/cookiecutter/...', got '$(cat version.txt)'" >&2; exit 1 ;;
+    esac
+    safe=$(git config --system --get-all safe.directory || true)
+    if [ "$safe" != "$(printf '%s\n' /work '/work/*')" ]; then
+      echo "expected safe.directory /work and /work/* in the system config, got:" >&2; printf '%s\n' "$safe" >&2; exit 1
+    fi
+    # The build adds this one from licenses/, because the wheel leaves it out.
+    file=/usr/local/share/randomcontainers/cookiecutter/licenses/PyYAML/bundled/libyaml/License
+    test -s "$file" || { echo "$file is missing or empty" >&2; exit 1; }
+  - |
+    # A template in a local directory: a slug, a choice, a yes/no variable, the
+    # current time in a named zone, and two files that are not rendered.
+    mkdir -p 'tpl/{{cookiecutter.slug}}/bin'
+    cat > tpl/cookiecutter.json <<'EOF'
+    {
+      "name": "Demo",
+      "slug": "{{ cookiecutter.name|slugify }}",
+      "license": ["MIT", "Apache-2.0"],
+      "docs": true,
+      "_copy_without_render": ["raw.txt"]
+    }
+    EOF
+    src='tpl/{{cookiecutter.slug}}'
+    printf '%s\n' '# {{ cookiecutter.name }}' '' 'License: {{ cookiecutter.license }}' \
+      '{% if cookiecutter.docs %}Docs: yes' "{% endif %}Zone: {% now 'Asia/Tokyo', '%Z %z' %}" > "$src/README.md"
+    printf '%s\n' '#!/bin/sh' 'echo {{ cookiecutter.slug }}' > "$src/bin/{{ cookiecutter.slug }}.sh"
+    chmod 755 "$src/bin/{{ cookiecutter.slug }}.sh"
+    printf '%s\n' '{{ not rendered }}' > "$src/raw.txt"
+    printf '\211PNG\r\n\032\n{{ not rendered }}' > "$src/logo.png"
+    run() {
+      log=$1; shift
+      rc=0; cookiecutter "$@" > "$log" 2>&1 || rc=$?
+      if [ "$rc" != 0 ]; then
+        echo "cookiecutter $* exited with $rc:" >&2; cat "$log" >&2; exit 1
+      fi
+    }
+    check() {
+      if ! printf '%s\n' "$2" | cmp -s - "$1"; then
+        echo "expected $1 to be:" >&2; printf '%s\n' "$2" >&2; echo "got:" >&2; cat "$1" >&2; exit 1
+      fi
+    }
+    # An accented name with a German sharp s: NFKD splits off the accents, and
+    # text-unidecode turns the sharp s into ss.
+    name=$(printf '\303\211t\303\251 Stra\303\237e')
+    run first.log --no-input "$PWD/tpl" name="$name" license=Apache-2.0 docs=no
+    (cd ete-strasse && find . -type f | LC_ALL=C sort) > first.files
+    check first.files "$(printf '%s\n' ./README.md ./bin/ete-strasse.sh ./logo.png ./raw.txt)"
+    check ete-strasse/README.md "$(printf '%s\n' "# $name" '' 'License: Apache-2.0' 'Zone: JST +0900')"
+    check ete-strasse/bin/ete-strasse.sh "$(printf '%s\n' '#!/bin/sh' 'echo ete-strasse')"
+    test -x ete-strasse/bin/ete-strasse.sh || { echo "ete-strasse.sh is not executable" >&2; exit 1; }
+    for file in raw.txt logo.png; do
+      cmp "$src/$file" "ete-strasse/$file" >&2 || { echo "$file was changed" >&2; exit 1; }
+    done
+    # The answers of the last run are kept in /cache for --replay.
+    test -s "$XDG_CACHE_HOME/cookiecutter_replay/tpl.json" || { ls -laR "$XDG_CACHE_HOME" >&2; exit 1; }
+    run replay.log --replay -o again "$PWD/tpl"
+    diff -r ete-strasse again/ete-strasse >&2 || { echo "--replay made a different project" >&2; exit 1; }
+    rc=0; cookiecutter --no-input "$PWD/tpl" name="$name" > exists.log 2>&1 || rc=$?
+    if [ "$rc" != 1 ]; then echo "expected exit code 1 for an existing directory, got $rc" >&2; cat exists.log >&2; exit 1; fi
+    check exists.log 'Error: "ete-strasse" directory already exists'
+  - |
+    # Uses the template of the previous test. Answers typed at the prompts, a
+    # configuration file of the user's own, and the template as a zip file.
+    readme() {
+      if ! printf '%s\n' "$2" | cmp -s - "$1/README.md"; then
+        echo "expected $1/README.md to be:" >&2; printf '%s\n' "$2" >&2
+        echo "got:" >&2; cat "$1/README.md" "$1.log" >&2; exit 1
+      fi
+    }
+    printf '%s\n' 'Typed Demo' '' 2 n > answers
+    rc=0; cookiecutter "$PWD/tpl" < answers > typed-demo.log 2>&1 || rc=$?
+    for text in '[1/4] name (Demo):' '[2/4] slug (typed-demo):' '2 - Apache-2.0' 'Choose from [1/2] (1):' '[4/4] docs [y/n] (y):'; do
+      if [ "$rc" != 0 ] || ! grep -qF -- "$text" typed-demo.log; then
+        echo "expected exit code 0 and the prompt '$text', got $rc and:" >&2; cat typed-demo.log >&2; exit 1
+      fi
+    done
+    readme typed-demo "$(printf '%s\n' '# Typed Demo' '' 'License: Apache-2.0' 'Zone: JST +0900')"
+    printf '%s\n' "cookiecutters_dir: $PWD/own/templates" "replay_dir: $PWD/own/replay" \
+      'default_context:' '  name: From Config' '  license: Apache-2.0' > own.yml
+    cookiecutter --no-input --config-file own.yml "$PWD/tpl" > from-config.log 2>&1 || { cat from-config.log >&2; exit 1; }
+    readme from-config "$(printf '%s\n' '# From Config' '' 'License: Apache-2.0' 'Docs: yes' 'Zone: JST +0900')"
+    test -s own/replay/tpl.json || { echo "own.yml did not set the replay directory" >&2; exit 1; }
+    python3 -m zipfile -c tpl.zip tpl
+    cookiecutter --no-input tpl.zip > demo.log 2>&1 || { cat demo.log >&2; exit 1; }
+    readme demo "$(printf '%s\n' '# Demo' '' 'License: MIT' 'Docs: yes' 'Zone: JST +0900')"
+  - |
+    # Hooks run in the new project, and a failing one removes it again.
+    mkdir -p 'hooked/{{cookiecutter.slug}}' hooked/hooks
+    printf '%s\n' '{"slug": "good"}' > hooked/cookiecutter.json
+    printf '%s\n' '{{ cookiecutter.slug }}' > 'hooked/{{cookiecutter.slug}}/slug.txt'
+    printf '%s\n' 'import sys' 'if "{{ cookiecutter.slug }}" == "bad":' '    print("slug refused by the hook")' '    sys.exit(3)' \
+      > hooked/hooks/pre_gen_project.py
+    printf '%s\n' '#!/bin/sh' 'set -e' 'git init -q -b main' "echo 'hook for {{ cookiecutter.slug }}' > hook.txt" \
+      > hooked/hooks/post_gen_project.sh
+    rc=0; cookiecutter --no-input "$PWD/hooked" slug=bad > bad.log 2>&1 || rc=$?
+    if [ "$rc" != 1 ] || [ -e bad ] || ! grep -qxF 'slug refused by the hook' bad.log \
+        || ! grep -qxF 'Hook script failed (exit status: 3)' bad.log; then
+      echo "expected the failed hook to give exit code 1 and leave no project, got $rc:" >&2; cat bad.log >&2; exit 1
+    fi
+    rc=0; cookiecutter --no-input --accept-hooks no "$PWD/hooked" slug=bad > nohooks.log 2>&1 || rc=$?
+    if [ "$rc" != 0 ] || [ "$(cat bad/slug.txt)" != bad ] || [ -e bad/hook.txt ]; then
+      echo "expected --accept-hooks no to make the project without the hooks, got $rc:" >&2; cat nohooks.log >&2; exit 1
+    fi
+    rc=0; cookiecutter --no-input "$PWD/hooked" > good.log 2>&1 || rc=$?
+    if [ "$rc" != 0 ] || [ "$(cat good/hook.txt)" != 'hook for good' ] || [ ! -d good/.git ]; then
+      echo "expected the hooks to accept 'good' and to run git init, got $rc:" >&2; cat good.log >&2; exit 1
+    fi
+    # A variable that the template does not define is an error.
+    mkdir -p 'undefined/{{cookiecutter.slug}}'
+    printf '%s\n' '{"slug": "half-done"}' > undefined/cookiecutter.json
+    printf '%s\n' '{{ cookiecutter.missing }}' > 'undefined/{{cookiecutter.slug}}/a.txt'
+    rc=0; cookiecutter --no-input "$PWD/undefined" > undefined.log 2>&1 || rc=$?
+    if [ "$rc" != 1 ] || [ -e half-done ] || ! grep -qxF "Unable to create file 'a.txt'" undefined.log; then
+      echo "expected exit code 1 and no project for an undefined variable, got $rc:" >&2; cat undefined.log >&2; exit 1
+    fi
+  - |
+    # gh: names a template on GitHub. Here git fetches it from /work instead.
+    g() { git -C gtpl.git -c user.name=test -c user.email=test@example.invalid "$@"; }
+    git init -q -b main gtpl.git
+    mkdir 'gtpl.git/{{cookiecutter.slug}}'
+    printf '%s\n' '{"slug": "demo"}' > gtpl.git/cookiecutter.json
+    for version in 1 2; do
+      echo "$version" > 'gtpl.git/{{cookiecutter.slug}}/version.txt'
+      g add -A; g commit -q -m "Version $version"; g tag "v$version.0.0"
+    done
+    export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.file://$PWD/.insteadOf" GIT_CONFIG_VALUE_0=https://github.com/test/
+    generate() {
+      want=$1; slug=$2; shift 2
+      rc=0; cookiecutter --no-input "$@" slug="$slug" > "$slug.log" 2>&1 || rc=$?
+      if [ "$rc" != 0 ] || [ "$(cat "$slug/version.txt")" != "$want" ]; then
+        echo "expected version $want of the template in $slug/, cookiecutter exited with $rc:" >&2; cat "$slug.log" >&2; exit 1
+      fi
+    }
+    generate 1 tagged -c v1.0.0 gh:test/gtpl
+    clone="$XDG_CACHE_HOME/cookiecutters/gtpl"
+    tag=$(git -C "$clone" describe --tags 2>&1 || true)
+    if [ "$tag" != v1.0.0 ]; then
+      echo "expected a clone at v1.0.0 in $clone, got '$tag'" >&2; ls -la "$XDG_CACHE_HOME" >&2; exit 1
+    fi
+    cookiecutter --list-installed > installed.txt
+    printf '%s\n' '1 installed templates: ' ' * gtpl' > installed.want
+    cmp -s installed.want installed.txt || { echo "cookiecutter --list-installed printed:" >&2; cat installed.txt >&2; exit 1; }
+    # Without -c it takes the default branch, from a new clone.
+    generate 2 newest gh:test/gtpl
+    rc=0; cookiecutter --no-input -c v9.0.0 gh:test/gtpl slug=unknown > unknown.log 2>&1 || rc=$?
+    if [ "$rc" != 1 ] || [ -e unknown ] \
+        || ! grep -qF 'The v9.0.0 branch of repository https://github.com/test/gtpl.git could not' unknown.log; then
+      echo "expected exit code 1 for a tag that does not exist, got $rc:" >&2; cat unknown.log >&2; exit 1
+    fi
+examples:
+  - title: Generate a project from a template on GitHub, answering its questions in the terminal
+    command: docker run --rm -it --user "$(id -u):$(id -g)" -v "$PWD:/work" ghcr.io/randomcontainers/cookiecutter gh:<owner>/<template>
+  - title: Generate a project without questions, from a tag of the template
+    command: docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/work" ghcr.io/randomcontainers/cookiecutter --no-input -c <tag> gh:<owner>/<template> project_name="My Project"
+  - title: Generate a project from a template in a local directory, without running its hooks
+    command: docker run --rm -it --user "$(id -u):$(id -g)" -v "$PWD:/work" ghcr.io/randomcontainers/cookiecutter --accept-hooks no ./my-template
+combos:
+  - with: [openssh-client]
+    default: true
+    base: cookiecutter
+    summary: Cookiecutter with the OpenSSH client, for templates in Git repositories reached over SSH.
+    test:
+      - |
+        # git runs ssh from PATH, the OpenSSH client's wrapper, which works for
+        # a UID without a passwd entry. ssh -v prints its version before it
+        # finds that nothing listens on port 9.
+        command -v ssh > ssh-path.txt
+        printf '%s\n' /usr/local/bin/ssh > ssh-path.want
+        cmp -s ssh-path.want ssh-path.txt || { echo "ssh is $(cat ssh-path.txt), expected /usr/local/bin/ssh" >&2; exit 1; }
+        ssh_version=$(cat /usr/local/share/randomcontainers/openssh-client/version)
+        rc=0; GIT_SSH_COMMAND='ssh -v' cookiecutter --no-input git+ssh://git@127.0.0.1:9/template.git > over-ssh.log 2>&1 || rc=$?
+        if [ "$rc" = 0 ] || ! grep -qF "OpenSSH_$ssh_version, OpenSSL " over-ssh.log \
+            || ! grep -qF 'ssh: connect to host 127.0.0.1 port 9: Connection refused' over-ssh.log; then
+          echo "expected cookiecutter to fail after OpenSSH_$ssh_version found nothing on port 9, got $rc:" >&2
+          cat over-ssh.log >&2; exit 1
+        fi
